@@ -5720,25 +5720,25 @@ public class ManagedLedgerTest extends MockedBookKeeperTestCase {
                 .until(() -> firstLedgerId != ml.addEntry("test".getBytes()).getLedgerId());
     }
 
-    @Test(groups = "flaky")
+    @Test(timeOut = 20000)
     public void testLedgerNotRolloverWithoutOpenState() throws Exception {
-        ManagedLedgerConfig config = defaultConfig();
-        initManagedLedgerConfig(config);
-        config.setMaxEntriesPerLedger(2);
+        ManagedLedgerConfig config = initManagedLedgerConfig(defaultConfig()).setMaxEntriesPerLedger(2);
+        ManagedLedgerImpl ledger = (ManagedLedgerImpl) factory.open("ledger-not-rollover-without-open-state", config);
+        PulsarMockLedgerHandle firstLedger = (PulsarMockLedgerHandle) ledger.getCurrentLedger();
+        ledger.addEntry(new byte[] {1});
 
-        ManagedLedgerImpl ml = spy((ManagedLedgerImpl) factory.open("ledger-not-rollover-without-open-state", config));
-        ml.addEntry("test1".getBytes()).getLedgerId();
-        long ledgerId2 = ml.addEntry("test2".getBytes()).getLedgerId();
-        Field stateUpdater = ManagedLedgerImpl.class.getDeclaredField("state");
-        stateUpdater.setAccessible(true);
-        // Set state to CreatingLedger to avoid rollover
-        stateUpdater.set(ml, ManagedLedgerImpl.State.CreatingLedger);
-        ml.rollCurrentLedgerIfFull();
-        Field currentLedger = ManagedLedgerImpl.class.getDeclaredField("currentLedger");
-        currentLedger.setAccessible(true);
-        LedgerHandle lh = (LedgerHandle) currentLedger.get(ml);
-        Awaitility.await()
-                .until(() -> ledgerId2 == lh.getId());
+        // Let the second add and the close finish, then hold creation of the next ledger.
+        CompletableFuture<Void> createLedgerGate = bkc.promiseAfter(2);
+        try {
+            ledger.addEntry(new byte[] {2});
+            assertThat(ledger.getState()).isEqualTo(ManagedLedgerImpl.State.CreatingLedger);
+
+            ledger.rollCurrentLedgerIfFull();
+            assertThat(firstLedger.getAsyncCloseCount()).hasValue(1);
+        } finally {
+            createLedgerGate.complete(null);
+        }
+        assertThat(ledger.addEntry(new byte[] {3}).getLedgerId()).isNotEqualTo(firstLedger.getId());
     }
 
     @Test
